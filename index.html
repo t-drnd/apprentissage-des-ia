@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Réflexe — jeu de réaction par gestes</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+
+  <style>
+    :root {
+      --bg:        #0B0E1A;
+      --surface:   #141A2E;
+      --surface-2: #1C2440;
+      --line:      #1A3454;
+      --text:      #EAEDF7;
+      --muted:     #8A92AD;
+      --cool:      #35D6C8;
+      --coral:     #FF6B3D;
+      --green:     #9BE86B;
+      --red:       #FF4D6D;
+
+      --font-display: "Space Grotesk", system-ui, sans-serif;
+      --font-mono:    "JetBrains Mono", ui-monospace, monospace;
+      --font-body:    "Inter", system-ui, sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background:
+        radial-gradient(1200px 600px at 50% -10%, #161E38 0%, transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--font-body);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 24px 16px 48px;
+      overflow-x: hidden;
+    }
+
+    /* ── HUD ── */
+    .hud {
+      width: 100%;
+      max-width: 560px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 28px;
+    }
+    .stat { display: flex; flex-direction: column; gap: 2px; }
+    .stat .label {
+      font-size: 11px; letter-spacing: .14em; text-transform: uppercase;
+      color: var(--muted);
+    }
+    .stat .value {
+      font-family: var(--font-mono); font-weight: 700; font-size: 22px;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat.right { text-align: right; align-items: flex-end; }
+    .lives { display: flex; gap: 8px; align-items: center; }
+    .life {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--coral);
+      box-shadow: 0 0 12px rgba(255,107,61,.55);
+      transition: transform .25s, opacity .25s, background .25s;
+    }
+    .life.lost { opacity: .18; background: var(--muted); transform: scale(.6); box-shadow: none; }
+
+    /* ── Arène ── */
+    .arena {
+      position: relative;
+      width: min(86vw, 460px);
+      aspect-ratio: 1;
+      border-radius: 28px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      display: grid;
+      place-items: center;
+      text-align: center;
+      overflow: hidden;
+      transition: background .18s, border-color .18s, transform .12s;
+    }
+    .arena.flash-go   { background: #2A1A14; border-color: var(--coral); }
+    .arena.flash-hit  { background: #16291A; border-color: var(--green); }
+    .arena.flash-miss { background: #2A1620; border-color: var(--red); }
+    .arena.shake { animation: shake .35s; }
+    @keyframes shake {
+      0%,100% { transform: translateX(0); }
+      20% { transform: translateX(-9px); }
+      40% { transform: translateX(8px); }
+      60% { transform: translateX(-5px); }
+      80% { transform: translateX(4px); }
+    }
+
+    /* ── Anneau SVG ── */
+    .ring-wrap { position: absolute; inset: 0; display: grid; place-items: center; }
+    .ring { transform: rotate(-90deg); width: 100%; height: 100%; }
+    .ring .track { fill: none; stroke: var(--line); stroke-width: 10; }
+    .ring .bar {
+      fill: none; stroke: var(--coral); stroke-width: 10; stroke-linecap: round;
+      transition: stroke .2s;
+    }
+    .ring .bar.urgent { stroke: var(--red); }
+
+    /* ── Contenu empilé ── */
+    .stack {
+      position: relative; z-index: 2;
+      display: grid; gap: 8px; place-items: center; padding: 20px;
+    }
+    .glyph {
+      font-size: clamp(72px, 22vw, 130px); line-height: 1;
+      filter: drop-shadow(0 8px 24px rgba(0,0,0,.45));
+    }
+    .glyph.pop { animation: pop .28s cubic-bezier(.2,1.4,.4,1); }
+    @keyframes pop {
+      0%   { transform: scale(.4); opacity: 0; }
+      100% { transform: scale(1);  opacity: 1; }
+    }
+    .gname {
+      font-family: var(--font-display); font-weight: 700;
+      font-size: clamp(20px, 6vw, 30px); letter-spacing: .01em;
+    }
+    .timer {
+      font-family: var(--font-mono); font-weight: 700;
+      font-size: clamp(22px, 7vw, 34px); font-variant-numeric: tabular-nums;
+      color: var(--cool);
+    }
+    .timer .unit { font-size: .5em; color: var(--muted); margin-left: 4px; }
+    .bigmsg {
+      font-family: var(--font-display); font-weight: 700;
+      font-size: clamp(26px, 8vw, 44px); letter-spacing: -.01em;
+      padding: 0 16px;
+    }
+    .bigmsg.hot  { color: var(--coral); }
+    .bigmsg.cool { color: var(--cool); }
+    .bigmsg.hit  { color: var(--green); }
+    .bigmsg.miss { color: var(--red); }
+    .sub { color: var(--muted); font-size: 14px; max-width: 240px; line-height: 1.5; }
+
+    .spinner {
+      width: 34px; height: 34px; border-radius: 50%;
+      border: 3px solid var(--line); border-top-color: var(--cool);
+      animation: spin 1s linear infinite; margin: 0 auto 4px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── Bouton pause ── */
+    .pause-btn {
+      position: absolute; top: 14px; right: 14px; z-index: 5;
+      width: 40px; height: 40px; border-radius: 12px;
+      background: var(--surface-2); border: 1px solid var(--line);
+      cursor: pointer; display: none; align-items: center; justify-content: center; gap: 4px;
+      transition: transform .12s, border-color .12s;
+    }
+    .pause-btn.show { display: flex; }
+    .pause-btn:hover { border-color: var(--cool); transform: translateY(-1px); }
+    .pause-btn:focus-visible { outline: 3px solid var(--cool); outline-offset: 2px; }
+    .pause-btn span { width: 4px; height: 15px; background: var(--text); border-radius: 2px; }
+
+    /* ── Overlay pause ── */
+    .pause-overlay {
+      position: absolute; inset: 0; z-index: 6;
+      background: rgba(11,14,26,.84); backdrop-filter: blur(6px);
+      display: none; flex-direction: column; align-items: center; justify-content: center; gap: 20px;
+    }
+    .pause-overlay.show { display: flex; }
+    .pause-overlay h2 {
+      font-family: var(--font-display); font-weight: 700; font-size: 30px;
+      letter-spacing: .06em; text-transform: uppercase; color: var(--cool);
+    }
+    .pause-overlay .menu { display: flex; flex-direction: column; gap: 12px; width: min(72%, 240px); }
+    .pause-overlay button {
+      font-family: var(--font-display); font-weight: 700; font-size: 16px;
+      border-radius: 12px; padding: 13px 20px; cursor: pointer; border: 1px solid var(--line);
+      transition: transform .12s, filter .12s, border-color .12s, color .12s;
+    }
+    .pause-overlay button:hover { transform: translateY(-2px); }
+    .pause-overlay button:focus-visible { outline: 3px solid var(--cool); outline-offset: 3px; }
+    .btn-resume { background: var(--coral); color: var(--bg); border-color: transparent; }
+    .btn-resume:hover { filter: brightness(1.05); }
+    .btn-stop { background: transparent; color: var(--text); }
+    .btn-stop:hover { border-color: var(--red); color: var(--red); }
+
+    .hidden { display: none !important; }
+
+    /* ── Contrôles ── */
+    .controls {
+      margin-top: 26px; display: flex; flex-direction: column;
+      align-items: center; gap: 16px; width: min(86vw, 460px);
+    }
+    .btn {
+      font-family: var(--font-display); font-weight: 700; font-size: 17px;
+      color: var(--bg); background: var(--coral);
+      border: none; border-radius: 14px; padding: 15px 38px; cursor: pointer;
+      letter-spacing: .02em; transition: transform .12s, box-shadow .12s, filter .12s;
+      box-shadow: 0 10px 30px rgba(255,107,61,.32);
+    }
+    .btn:hover { transform: translateY(-2px); filter: brightness(1.05); }
+    .btn:active { transform: translateY(0); }
+    .btn:focus-visible { outline: 3px solid var(--cool); outline-offset: 3px; }
+
+    /* ── Aperçu webcam ── */
+    .feed {
+      width: 100%; display: flex; align-items: center; gap: 14px;
+      background: var(--surface); border: 1px solid var(--line);
+      border-radius: 16px; padding: 12px;
+    }
+    .feed video {
+      width: 92px; height: 70px; object-fit: cover; border-radius: 10px;
+      transform: scaleX(-1); background: #000; flex-shrink: 0;
+    }
+    .feed .detect { flex: 1; min-width: 0; display: grid; gap: 6px; }
+    .feed .detect .top { display: flex; justify-content: space-between; font-size: 13px; }
+    .feed .detect .lbl { font-weight: 600; }
+    .feed .detect .conf { color: var(--muted); font-family: var(--font-mono); }
+    .meter { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+    .meter > i { display: block; height: 100%; width: 0; background: var(--cool); transition: width .15s; }
+
+    .status {
+      font-size: 13px; color: var(--muted); text-align: center;
+      min-height: 18px; line-height: 1.5;
+    }
+    .status b { color: var(--text); font-weight: 600; }
+
+    /* ── Aide ── */
+    details.help {
+      width: min(86vw, 460px); margin-top: 22px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+      padding: 4px 18px;
+    }
+    details.help summary {
+      cursor: pointer; padding: 14px 0; font-weight: 600; font-size: 15px;
+      list-style: none; display: flex; justify-content: space-between; align-items: center;
+    }
+    details.help summary::-webkit-details-marker { display: none; }
+    details.help summary::after { content: "+"; color: var(--cool); font-size: 20px; }
+    details.help[open] summary::after { content: "–"; }
+    details.help .body { padding: 4px 0 18px; color: var(--muted); font-size: 14px; line-height: 1.65; }
+    details.help code {
+      font-family: var(--font-mono); background: var(--surface-2);
+      padding: 1px 6px; border-radius: 5px; color: var(--text); font-size: 13px;
+    }
+    details.help ol { padding-left: 20px; display: grid; gap: 6px; margin-top: 6px; }
+    details.help a { color: var(--cool); }
+
+    .title { text-align: center; margin-bottom: 4px; }
+    .title h1 {
+      font-family: var(--font-display); font-weight: 700;
+      font-size: 15px; letter-spacing: .42em; text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="hud">
+    <div class="stat">
+      <span class="label">Score</span>
+      <span class="value" id="score">0</span>
+    </div>
+    <div class="lives" id="lives" aria-label="Vies restantes"></div>
+    <div class="stat right">
+      <span class="label">Meilleur</span>
+      <span class="value" id="best">— ms</span>
+    </div>
+  </div>
+
+  <div class="title"><h1>Réflexe</h1></div>
+
+  <div class="arena" id="arena">
+    <div class="ring-wrap">
+      <svg class="ring" viewBox="0 0 320 320">
+        <circle class="track" cx="160" cy="160" r="150"></circle>
+        <circle class="bar"   cx="160" cy="160" r="150" id="ringBar"></circle>
+      </svg>
+    </div>
+    <div class="stack">
+      <div class="bigmsg cool" id="bigmsg"><div class="spinner"></div>Chargement…</div>
+      <div class="glyph hidden" id="glyph">✊</div>
+      <div class="gname hidden" id="gname"></div>
+      <div class="timer hidden" id="timer">0<span class="unit">ms</span></div>
+      <div class="sub hidden" id="sub"></div>
+    </div>
+
+    <button class="pause-btn" id="pauseBtn" aria-label="Pause">
+      <span></span><span></span>
+    </button>
+
+    <div class="pause-overlay" id="pauseOverlay">
+      <h2>Pause</h2>
+      <div class="menu">
+        <button class="btn-resume" id="resumeBtn">Reprendre</button>
+        <button class="btn-stop"   id="stopBtn">Arrêter le jeu</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="btn hidden" id="startBtn">Démarrer</button>
+    <div class="feed">
+      <video id="video" playsinline muted></video>
+      <div class="detect">
+        <div class="top">
+          <span class="lbl" id="detLabel">—</span>
+          <span class="conf" id="detConf">0%</span>
+        </div>
+        <div class="meter"><i id="detMeter"></i></div>
+      </div>
+    </div>
+    <p class="status" id="status">Initialisation…</p>
+  </div>
+
+  <details class="help">
+    <summary>Comment brancher ton modèle</summary>
+    <div class="body">
+      <ol>
+        <li>Crée un modèle « Image » sur <a href="https://teachablemachine.withgoogle.com" target="_blank" rel="noopener">Teachable Machine</a>, une classe par geste <b>+ une classe « rien »</b> (main absente).</li>
+        <li>Exporte → <b>Upload (shareable link)</b>, copie l'URL.</li>
+        <li>Colle l'URL dans <code>MODEL_URL</code> et adapte la liste <code>GESTURES</code> pour que chaque <code>label</code> corresponde <b>exactement</b> au nom de tes classes.</li>
+      </ol>
+      <p style="margin-top:10px">Sans modèle valide, le jeu bascule en <b>mode clavier</b> : touche 1–4 pour simuler un geste.</p>
+    </div>
+  </details>
+
+<script>
+/* ══════════════════════════════════════════════
+   CONFIGURATION
+══════════════════════════════════════════════ */
+const CONFIG = {
+  MODEL_URL:      "https://teachablemachine.withgoogle.com/models/CHEaKkbQm/",
+  NEUTRAL_LABEL:  "rien",
+  CONFIDENCE:     0.75,
+  CONFIRM_FRAMES: 2,
+  START_WINDOW_MS: 3000,
+  MIN_WINDOW_MS:    850,
+  WINDOW_STEP_MS:   130,
+  LIVES: 3,
+  GESTURES: [
+    { label: "poing fermé",    name: "Poing fermé",    glyph: "✊", key: "1" },
+    { label: "main ouverte",   name: "Main ouverte",   glyph: "🖐️", key: "2" },
+    { label: "signe v",        name: "Signe V",        glyph: "✌️", key: "3" },
+    { label: "pouce en l'air", name: "Pouce en l'air", glyph: "👍", key: "4" },
+  ],
+};
+
+/* ══════════════════════════════════════════════
+   DOM
+══════════════════════════════════════════════ */
+const $ = id => document.getElementById(id);
+const arena       = $('arena'),   bigmsg  = $('bigmsg'), glyphEl = $('glyph'),
+      gnameEl     = $('gname'),   timerEl = $('timer'),  subEl   = $('sub'),
+      ringBar     = $('ringBar'), startBtn = $('startBtn'), statusEl = $('status'),
+      scoreEl     = $('score'),   bestEl  = $('best'),   livesEl = $('lives'),
+      videoEl     = $('video'),   detLabelEl = $('detLabel'),
+      detConfEl   = $('detConf'), detMeterEl = $('detMeter'),
+      pauseBtn    = $('pauseBtn'), pauseOverlay = $('pauseOverlay'),
+      resumeBtn   = $('resumeBtn'), stopBtn = $('stopBtn');
+
+/* ══════════════════════════════════════════════
+   ANNEAU SVG
+══════════════════════════════════════════════ */
+const R = 150, CIRC = 2 * Math.PI * R;
+ringBar.style.strokeDasharray  = CIRC;
+ringBar.style.strokeDashoffset = 0;
+
+/* ══════════════════════════════════════════════
+   ÉTAT
+══════════════════════════════════════════════ */
+let model = null;
+let state = 'loading';   // loading | idle | arming | prompt | result | paused | gameover
+let score = 0, lives = CONFIG.LIVES, best = null;
+let currentWindow = CONFIG.START_WINDOW_MS;
+let currentTarget = null, lastTarget = null;
+let promptTime = 0, rafId = null, armTimer = null, nextTimer = null;
+let pausedFrom = null, pauseStart = 0;
+let gestureHistory = [];
+let currentGesture = CONFIG.NEUTRAL_LABEL;
+let predicting = false;
+
+// Canvas offscreen pour flip horizontal (TM est entraîné avec image miroir)
+const offscreen = document.createElement('canvas');
+offscreen.width = offscreen.height = 224;
+const offCtx = offscreen.getContext('2d');
+
+/* ══════════════════════════════════════════════
+   HELPERS AFFICHAGE
+══════════════════════════════════════════════ */
+function show(...els) { els.forEach(e => e.classList.remove('hidden')); }
+function hide(...els) { els.forEach(e => e.classList.add('hidden')); }
+
+function setLives() {
+  livesEl.innerHTML = '';
+  for (let i = 0; i < CONFIG.LIVES; i++) {
+    const d = document.createElement('div');
+    d.className = 'life' + (i >= lives ? ' lost' : '');
+    livesEl.appendChild(d);
+  }
+}
+
+function setRing(p) {
+  ringBar.style.strokeDashoffset = CIRC * p;
+  ringBar.classList.toggle('urgent', p > 0.66);
+}
+
+function flash(cls) {
+  arena.classList.add(cls);
+  setTimeout(() => arena.classList.remove(cls), 220);
+}
+
+function readyToPlay(msg) {
+  state = 'idle';
+  pauseBtn.classList.remove('show');
+  hide(glyphEl, gnameEl, timerEl, subEl);
+  show(bigmsg);
+  bigmsg.className = 'bigmsg cool';
+  bigmsg.innerHTML = 'Prêt&nbsp;?';
+  startBtn.textContent = 'Démarrer';
+  show(startBtn);
+  statusEl.innerHTML = msg;
+  setLives();
+}
+
+/* ══════════════════════════════════════════════
+   LOGIQUE DE JEU
+══════════════════════════════════════════════ */
+function startGame() {
+  score = 0; lives = CONFIG.LIVES; best = null;
+  currentWindow = CONFIG.START_WINDOW_MS; lastTarget = null;
+  scoreEl.textContent = '0'; bestEl.textContent = '— ms';
+  setLives();
+  pauseBtn.classList.add('show');
+  armRound();
+}
+
+function armRound() {
+  state = 'arming';
+  hide(glyphEl, gnameEl, timerEl, subEl);
+  show(bigmsg);
+  bigmsg.className = 'bigmsg cool';
+  bigmsg.textContent = 'Prépare-toi…';
+  setRing(0);
+  ringBar.classList.remove('urgent');
+
+  do {
+    currentTarget = CONFIG.GESTURES[Math.floor(Math.random() * CONFIG.GESTURES.length)];
+  } while (CONFIG.GESTURES.length > 1 && currentTarget === lastTarget);
+  lastTarget = currentTarget;
+
+  const startedWaiting = performance.now();
+  const waitForNeutral = () => {
+    if (state !== 'arming') return;
+    const isNeutral = currentGesture === CONFIG.NEUTRAL_LABEL;
+    const timedOut  = performance.now() - startedWaiting > 2500;
+    if (isNeutral || timedOut) {
+      armTimer = setTimeout(showPrompt, 600 + Math.random() * 1400);
+    } else {
+      armTimer = setTimeout(waitForNeutral, 90);
+    }
+  };
+  waitForNeutral();
+}
+
+function showPrompt() {
+  if (state !== 'arming') return;
+  state = 'prompt';
+  hide(bigmsg, subEl);
+  glyphEl.textContent = currentTarget.glyph;
+  gnameEl.textContent = currentTarget.name;
+  show(glyphEl, gnameEl, timerEl);
+  glyphEl.classList.remove('pop');
+  void glyphEl.offsetWidth;
+  glyphEl.classList.add('pop');
+  promptTime = performance.now();
+  flash('flash-go');
+  rafId = requestAnimationFrame(promptLoop);
+}
+
+function promptLoop() {
+  if (state !== 'prompt') return;
+  const elapsed = performance.now() - promptTime;
+  const p = Math.min(elapsed / currentWindow, 1);
+  timerEl.innerHTML = Math.round(elapsed) + '<span class="unit">ms</span>';
+  setRing(p);
+  if (elapsed >= currentWindow) { miss(); return; }
+  rafId = requestAnimationFrame(promptLoop);
+}
+
+function success(reaction) {
+  if (state !== 'prompt') return;
+  cancelAnimationFrame(rafId);
+  state = 'result';
+
+  const gain = Math.max(5, Math.round((currentWindow - reaction) / 10));
+  score += gain;
+  scoreEl.textContent = score;
+  if (best === null || reaction < best) {
+    best = Math.round(reaction);
+    bestEl.textContent = best + ' ms';
+  }
+
+  timerEl.style.color = 'var(--green)';
+  hide(timerEl, glyphEl, gnameEl);
+  show(bigmsg);
+  bigmsg.className = 'bigmsg hit';
+  bigmsg.textContent = '+' + gain;
+  flash('flash-hit');
+
+  currentWindow = Math.max(CONFIG.MIN_WINDOW_MS, currentWindow - CONFIG.WINDOW_STEP_MS);
+  nextTimer = setTimeout(() => { timerEl.style.color = ''; armRound(); }, 650);
+}
+
+function miss() {
+  cancelAnimationFrame(rafId);
+  state = 'result';
+  lives--;
+  setLives();
+  hide(glyphEl, gnameEl, timerEl);
+  show(bigmsg);
+  bigmsg.className = 'bigmsg miss';
+  bigmsg.textContent = 'Trop lent !';
+  flash('flash-miss');
+  arena.classList.add('shake');
+  setTimeout(() => arena.classList.remove('shake'), 360);
+
+  nextTimer = setTimeout(lives <= 0 ? gameOver : armRound, 850);
+}
+
+function gameOver() {
+  state = 'gameover';
+  setRing(0);
+  pauseBtn.classList.remove('show');
+  pauseOverlay.classList.remove('show');
+  hide(glyphEl, gnameEl, timerEl);
+  show(bigmsg, subEl);
+  bigmsg.className = 'bigmsg hot';
+  bigmsg.textContent = 'Terminé';
+  subEl.innerHTML = `Score <b style="color:var(--text)">${score}</b>` +
+    (best !== null ? ` · meilleur réflexe <b style="color:var(--text)">${best} ms</b>` : '');
+  startBtn.textContent = 'Rejouer';
+  show(startBtn);
+}
+
+/* ══════════════════════════════════════════════
+   PAUSE
+══════════════════════════════════════════════ */
+function togglePause() {
+  if (state === 'paused') { resumeGame(); return; }
+  if (!['arming', 'prompt', 'result'].includes(state)) return;
+  pausedFrom = state;
+  pauseStart = performance.now();
+  state = 'paused';
+  cancelAnimationFrame(rafId);
+  clearTimeout(armTimer);
+  clearTimeout(nextTimer);
+  pauseOverlay.classList.add('show');
+}
+
+function resumeGame() {
+  pauseOverlay.classList.remove('show');
+  const elapsed = performance.now() - pauseStart;
+  if (pausedFrom === 'prompt') {
+    promptTime += elapsed;
+    state = 'prompt';
+    rafId = requestAnimationFrame(promptLoop);
+  } else if (pausedFrom === 'arming') {
+    armRound();
+  } else {
+    if (lives <= 0) gameOver(); else armRound();
+  }
+}
+
+function stopGame() {
+  pauseOverlay.classList.remove('show');
+  cancelAnimationFrame(rafId);
+  clearTimeout(armTimer);
+  clearTimeout(nextTimer);
+  gameOver();
+}
+
+/* ══════════════════════════════════════════════
+   DÉTECTION DE GESTE
+══════════════════════════════════════════════ */
+function pushDetection(label, conf) {
+  if (conf < CONFIG.CONFIDENCE) label = CONFIG.NEUTRAL_LABEL;
+  gestureHistory.push(label);
+  if (gestureHistory.length > 5) gestureHistory.shift();
+  const last = gestureHistory.slice(-CONFIG.CONFIRM_FRAMES);
+  if (last.length === CONFIG.CONFIRM_FRAMES && last.every(l => l === last[0])) {
+    onGesture(last[0]);
+  }
+}
+
+function onGesture(g) {
+  currentGesture = g;
+  if (state === 'prompt' && currentTarget && g === currentTarget.label) {
+    success(performance.now() - promptTime);
+  }
+}
+
+/* ══════════════════════════════════════════════
+   BOUCLE DE PRÉDICTION (Teachable Machine)
+══════════════════════════════════════════════ */
+function predictionLoop() {
+  if (model && videoEl.readyState >= 2 && !predicting) {
+    predicting = true;
+    // Dessin miroir pour correspondre au référentiel d'entraînement
+    offCtx.save();
+    offCtx.scale(-1, 1);
+    offCtx.drawImage(videoEl, -224, 0, 224, 224);
+    offCtx.restore();
+
+    model.predict(offscreen).then(preds => {
+      predicting = false;
+      const top = preds.reduce((a, b) => a.probability > b.probability ? a : b);
+      pushDetection(top.className, top.probability);
+      detLabelEl.textContent = top.className;
+      detConfEl.textContent  = Math.round(top.probability * 100) + '%';
+      detMeterEl.style.width = (top.probability * 100) + '%';
+    }).catch(() => { predicting = false; });
+  }
+  requestAnimationFrame(predictionLoop);
+}
+
+/* ══════════════════════════════════════════════
+   MODE CLAVIER (repli si pas de modèle/webcam)
+══════════════════════════════════════════════ */
+function enableKeyboardMode(reason) {
+  detLabelEl.textContent = 'clavier';
+  const keys = CONFIG.GESTURES.map(g => `${g.glyph} = ${g.key}`).join('  ·  ');
+  readyToPlay(reason + '<br>' + keys);
+}
+
+window.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  if (e.key === 'Escape' && ['arming', 'prompt', 'result', 'paused'].includes(state)) {
+    togglePause(); return;
+  }
+  if ((e.key === ' ' || e.key === 'Enter') && (state === 'idle' || state === 'gameover')) {
+    e.preventDefault(); startBtn.click(); return;
+  }
+  const g = CONFIG.GESTURES.find(x => x.key === e.key);
+  if (g) onGesture(g.label);
+});
+window.addEventListener('keyup', e => {
+  const g = CONFIG.GESTURES.find(x => x.key === e.key);
+  if (g && currentGesture === g.label) onGesture(CONFIG.NEUTRAL_LABEL);
+});
+
+/* ══════════════════════════════════════════════
+   INIT
+══════════════════════════════════════════════ */
+startBtn.addEventListener('click', () => { hide(startBtn); startGame(); });
+pauseBtn.addEventListener('click', togglePause);
+resumeBtn.addEventListener('click', resumeGame);
+stopBtn.addEventListener('click', stopGame);
+
+(async function init() {
+  setLives();
+  statusEl.textContent = 'Chargement du modèle et de la caméra…';
+  try {
+    model = await tmImage.load(
+      CONFIG.MODEL_URL + 'model.json',
+      CONFIG.MODEL_URL + 'metadata.json'
+    );
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    videoEl.srcObject = stream;
+    await new Promise(resolve => { videoEl.onloadedmetadata = resolve; });
+    await videoEl.play();
+    requestAnimationFrame(predictionLoop);
+    readyToPlay('Modèle chargé. Fais le geste affiché le plus vite possible !');
+  } catch (err) {
+    console.error(err);
+    enableKeyboardMode('Webcam ou modèle indisponible — <b>mode clavier</b> activé.');
+  }
+})();
+</script>
+</body>
+</html>
